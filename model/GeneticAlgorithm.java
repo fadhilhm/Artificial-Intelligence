@@ -1,5 +1,7 @@
 package model;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Random;
 
 import crossover.Crossover;
@@ -8,13 +10,16 @@ import selection.Selection;
 
 public class GeneticAlgorithm {
 
-    // Matriks jarak precomputed: [numHouses][totalEmptyCells + 1]
-    // Indeks 0 dummy, indeks 1..totalEmptyCells adalah ID sel kosong.
-    private int[][] distanceMatrix;
-    private int numHouses;
-    private int totalEmptyCells;
-    private int p;
-    private int penaltyValue;
+    // Bobot penalti pelanggaran aturan Lollipops (cost = 0 berarti solusi valid 100%)
+    private static final double PENALTY_CLUE_MISMATCH = 100.0; // Clue awal berubah / tidak terpenuhi
+    private static final double PENALTY_COLLISION     = 50.0;  // Tangkai keluar batas / menabrak bagian lain
+    private static final double PENALTY_INCOMPLETE    = 30.0;  // Lingkaran atau garis tidak membentuk 1 lolipop utuh
+    private static final double PENALTY_TOUCHING      = 25.0;  // Dua lolipop berbeda bersentuhan secara ortogonal
+    private static final double PENALTY_LINE_OF_SIGHT = 15.0;  // Bagian sejenis saling melihat dalam 1 baris/kolom
+
+    // Parameter masalah puzzle Lollipops
+    private int gridSize;
+    private int[] initialClues;
 
     // Hyperparameter GA
     private double crossoverRate;
@@ -32,18 +37,15 @@ public class GeneticAlgorithm {
     private int evaluationCount;
 
     /**
-     * Menginisialisasi mesin GA dengan parameter masalah, hyperparameter,
-     * dan strategi operator.
+     * Menginisialisasi mesin GA untuk puzzle Lollipops dengan parameter masalah,
+     * hyperparameter, dan strategi operator.
      */
-    public GeneticAlgorithm(int[][] distanceMatrix, int numHouses, int totalEmptyCells, int p, int penaltyValue,
+    public GeneticAlgorithm(int gridSize, int[] initialClues,
                             double crossoverRate, double mutationRate, double elitismRate, long seed,
                             Selection selectionStrategy, Crossover crossoverStrategy, Mutation mutationStrategy,
                             EvolutionModel evolutionModel) {
-        this.distanceMatrix = distanceMatrix;
-        this.numHouses = numHouses;
-        this.totalEmptyCells = totalEmptyCells;
-        this.p = p;
-        this.penaltyValue = penaltyValue;
+        this.gridSize = gridSize;
+        this.initialClues = initialClues;
         this.crossoverRate = crossoverRate;
         this.mutationRate = mutationRate;
         this.elitismRate = elitismRate;
@@ -57,47 +59,202 @@ public class GeneticAlgorithm {
         this.evaluationCount = 0;
     }
 
-    // EVALUASI
+    // ==================== INISIALISASI INDIVIDU ====================
 
     /**
-     * Mengevaluasi satu individu.
-     * Cost dihitung memakai Root Mean Square (RMS) dari jarak setiap rumah
-     * ke fire station terdekat. RMS dipilih untuk mendorong pemerataan
-     * jarak antar rumah.
-     * Setiap pemanggilan menambah evaluationCount (khusus logging).
+     * Helper untuk membangkitkan satu individu acak awal yang sudah mematuhi
+     * clue awal dan batas papan (berguna saat membentuk populasi awal).
      */
-    private void evaluateIndividual(Individual ind) {
-        int[] selectedIds = ind.getSelectedIds(); 
-        double sumOfSquares = 0.0;
+    public Individual createRandomIndividual(Individual.ChromosomeType type) {
+        int len = gridSize * gridSize;
+        int[] chromosome = new int[len];
 
-        for (int h = 0; h < numHouses; h++) {
-            int minDistanceFromHouse = Integer.MAX_VALUE;
+        for (int i = 0; i < len; i++) {
+            int clue = (initialClues != null) ? initialClues[i] : Individual.CELL_EMPTY;
 
-            for (int fsId : selectedIds) {
-                int dist = distanceMatrix[h][fsId];
-                if (dist != -1 && dist < minDistanceFromHouse) {
-                    minDistanceFromHouse = dist;
+            if (type == Individual.ChromosomeType.CELL_STATE) {
+                chromosome[i] = (clue != Individual.CELL_EMPTY) ? clue : rand.nextInt(4);
+            } else {
+                // LOLLIPOP_ANCHOR
+                if (clue == Individual.CELL_H_LINE || clue == Individual.CELL_V_LINE) {
+                    chromosome[i] = Individual.ANCHOR_NONE;
+                } else {
+                    int r = i / gridSize;
+                    int c = i % gridSize;
+                    List<Integer> candidates = new ArrayList<>();
+                    if (clue != Individual.CELL_CIRCLE) {
+                        candidates.add(Individual.ANCHOR_NONE);
+                    }
+                    if (r > 0) candidates.add(Individual.ANCHOR_UP);
+                    if (r < gridSize - 1) candidates.add(Individual.ANCHOR_DOWN);
+                    if (c > 0) candidates.add(Individual.ANCHOR_LEFT);
+                    if (c < gridSize - 1) candidates.add(Individual.ANCHOR_RIGHT);
+
+                    chromosome[i] = candidates.get(rand.nextInt(candidates.size()));
                 }
             }
-
-            // Rumah tidak terjangkau oleh FS mana pun
-            if (minDistanceFromHouse == Integer.MAX_VALUE) {
-                minDistanceFromHouse = penaltyValue;
-            }
-
-            sumOfSquares += (double) minDistanceFromHouse * minDistanceFromHouse;
         }
 
-        double cost = Math.sqrt(sumOfSquares / numHouses);
+        return new Individual(chromosome, gridSize, type);
+    }
+
+    // ==================== EVALUASI ====================
+
+    /**
+     * Mengevaluasi satu individu berdasarkan seluruh aturan puzzle Lollipops:
+     * 1. Kesesuaian dengan petunjuk awal (initialClues)
+     * 2. Bebas tabrakan geometris (collisions pada LOLLIPOP_ANCHOR)
+     * 3. Setiap lingkaran dan garis membentuk tepat 1 lolipop utuh (1 kepala + 1 tangkai)
+     * 4. Antar-lolipop tidak bersentuhan secara ortogonal
+     * 5. Aturan pandangan (line of sight) di setiap baris dan kolom
+     */
+    private void evaluateIndividual(Individual ind) {
+        Individual.DecodedBoard decoded = ind.decodeBoard();
+        int[][] grid = decoded.grid;
+        double cost = 0.0;
+
+        // 1. Penalti tabrakan saat decoding (khusus LOLLIPOP_ANCHOR)
+        cost += decoded.collisions * PENALTY_COLLISION;
+
+        // 2. Cek kesesuaian petunjuk awal (initialClues)
+        if (initialClues != null) {
+            for (int i = 0; i < initialClues.length; i++) {
+                int clue = initialClues[i];
+                if (clue != Individual.CELL_EMPTY) {
+                    int r = i / gridSize;
+                    int c = i % gridSize;
+                    if (grid[r][c] != clue) {
+                        cost += PENALTY_CLUE_MISMATCH;
+                    }
+                }
+            }
+        }
+
+        // 3. Cek keutuhan setiap lolipop (Aturan 1) & larangan bersentuhan ortogonal (Aturan 2)
+        for (int r = 0; r < gridSize; r++) {
+            for (int c = 0; c < gridSize; c++) {
+                int cell = grid[r][c];
+                if (cell == Individual.CELL_EMPTY) continue;
+
+                if (cell == Individual.CELL_CIRCLE) {
+                    int validSticks = 0;
+                    int invalidTouches = 0;
+
+                    // Atas & Bawah hanya sah jika berisi garis vertikal (|)
+                    if (r > 0 && grid[r - 1][c] != Individual.CELL_EMPTY) {
+                        if (grid[r - 1][c] == Individual.CELL_V_LINE) validSticks++;
+                        else invalidTouches++;
+                    }
+                    if (r < gridSize - 1 && grid[r + 1][c] != Individual.CELL_EMPTY) {
+                        if (grid[r + 1][c] == Individual.CELL_V_LINE) validSticks++;
+                        else invalidTouches++;
+                    }
+                    // Kiri & Kanan hanya sah jika berisi garis horizontal (—)
+                    if (c > 0 && grid[r][c - 1] != Individual.CELL_EMPTY) {
+                        if (grid[r][c - 1] == Individual.CELL_H_LINE) validSticks++;
+                        else invalidTouches++;
+                    }
+                    if (c < gridSize - 1 && grid[r][c + 1] != Individual.CELL_EMPTY) {
+                        if (grid[r][c + 1] == Individual.CELL_H_LINE) validSticks++;
+                        else invalidTouches++;
+                    }
+
+                    if (validSticks == 0) {
+                        cost += PENALTY_INCOMPLETE; // Lingkaran tanpa tangkai
+                    } else if (validSticks > 1) {
+                        cost += (validSticks - 1) * PENALTY_INCOMPLETE; // Satu kepala terhubung > 1 tangkai
+                    }
+                    cost += invalidTouches * PENALTY_TOUCHING;
+
+                } else if (cell == Individual.CELL_H_LINE) {
+                    int validHeads = 0;
+                    int invalidTouches = 0;
+
+                    // Kiri & Kanan sah jika berisi kepala lingkaran (O)
+                    if (c > 0 && grid[r][c - 1] != Individual.CELL_EMPTY) {
+                        if (grid[r][c - 1] == Individual.CELL_CIRCLE) validHeads++;
+                        else invalidTouches++;
+                    }
+                    if (c < gridSize - 1 && grid[r][c + 1] != Individual.CELL_EMPTY) {
+                        if (grid[r][c + 1] == Individual.CELL_CIRCLE) validHeads++;
+                        else invalidTouches++;
+                    }
+                    // Atas & Bawah tidak boleh menyentuh bagian apa pun
+                    if (r > 0 && grid[r - 1][c] != Individual.CELL_EMPTY) invalidTouches++;
+                    if (r < gridSize - 1 && grid[r + 1][c] != Individual.CELL_EMPTY) invalidTouches++;
+
+                    if (validHeads == 0) {
+                        cost += PENALTY_INCOMPLETE; // Garis horizontal tanpa kepala
+                    } else if (validHeads > 1) {
+                        cost += (validHeads - 1) * PENALTY_INCOMPLETE; // Garis diapit 2 kepala
+                    }
+                    cost += invalidTouches * PENALTY_TOUCHING;
+
+                } else if (cell == Individual.CELL_V_LINE) {
+                    int validHeads = 0;
+                    int invalidTouches = 0;
+
+                    // Atas & Bawah sah jika berisi kepala lingkaran (O)
+                    if (r > 0 && grid[r - 1][c] != Individual.CELL_EMPTY) {
+                        if (grid[r - 1][c] == Individual.CELL_CIRCLE) validHeads++;
+                        else invalidTouches++;
+                    }
+                    if (r < gridSize - 1 && grid[r + 1][c] != Individual.CELL_EMPTY) {
+                        if (grid[r + 1][c] == Individual.CELL_CIRCLE) validHeads++;
+                        else invalidTouches++;
+                    }
+                    // Kiri & Kanan tidak boleh menyentuh bagian apa pun
+                    if (c > 0 && grid[r][c - 1] != Individual.CELL_EMPTY) invalidTouches++;
+                    if (c < gridSize - 1 && grid[r][c + 1] != Individual.CELL_EMPTY) invalidTouches++;
+
+                    if (validHeads == 0) {
+                        cost += PENALTY_INCOMPLETE; // Garis vertikal tanpa kepala
+                    } else if (validHeads > 1) {
+                        cost += (validHeads - 1) * PENALTY_INCOMPLETE; // Garis diapit 2 kepala
+                    }
+                    cost += invalidTouches * PENALTY_TOUCHING;
+                }
+            }
+        }
+
+        // 4. Cek aturan pandangan / Line of Sight (Aturan 3)
+        // Per baris
+        for (int r = 0; r < gridSize; r++) {
+            int lastSeenType = Individual.CELL_EMPTY;
+            for (int c = 0; c < gridSize; c++) {
+                int current = grid[r][c];
+                if (current == Individual.CELL_EMPTY) continue; // Kotak kosong bukan penghalang
+
+                if (current == lastSeenType) {
+                    cost += PENALTY_LINE_OF_SIGHT;
+                }
+                lastSeenType = current;
+            }
+        }
+
+        // Per kolom
+        for (int c = 0; c < gridSize; c++) {
+            int lastSeenType = Individual.CELL_EMPTY;
+            for (int r = 0; r < gridSize; r++) {
+                int current = grid[r][c];
+                if (current == Individual.CELL_EMPTY) continue;
+
+                if (current == lastSeenType) {
+                    cost += PENALTY_LINE_OF_SIGHT;
+                }
+                lastSeenType = current;
+            }
+        }
+
         ind.setCost(cost);
-        ind.setFitness(1.0 / (cost + 1e-9));
+        // Jika cost == 0 (solusi ditemukan), fitness bernilai tepat 1.0
+        ind.setFitness(1.0 / (1.0 + cost));
 
         evaluationCount++;
     }
 
     /**
      * Mengevaluasi seluruh individu di dalam populasi.
-     * Biasanya dipakai untuk mengevaluasi populasi awal.
      */
     public void evaluatePopulation(Population population) {
         Individual[] individuals = population.getIndividuals();
@@ -107,22 +264,21 @@ public class GeneticAlgorithm {
     }
 
     /**
-     * Mengembalikan jumlah evaluasi fitness yang sudah dilakukan.
-     * Hanya untuk logging/CSV, bukan untuk menghentikan loop.
+     * Mengecek apakah individu sudah menyelesaikan puzzle tanpa satu pun pelanggaran.
      */
+    public boolean isSolved(Individual ind) {
+        return ind.getCost() == 0.0;
+    }
+
     public int getEvaluationCount() {
         return evaluationCount;
     }
 
-    /**
-     * Menghitung jumlah individu elite yang dipertahankan
-     * pada generasi berikutnya.
-     */
     private int computeEliteCount(int populationSize) {
         return (int) (populationSize * elitismRate);
     }
 
-    // EVOLUSI
+    // ==================== EVOLUSI ====================
 
     /**
      * Menjalankan satu langkah evolusi sesuai model yang dipilih:
@@ -160,11 +316,11 @@ public class GeneticAlgorithm {
             Individual p1 = selectionStrategy.select(population, rand);
             Individual p2 = selectionStrategy.select(population, rand);
 
-            Individual[] children = crossoverStrategy.crossover(p1, p2, crossoverRate, p, totalEmptyCells, rand);
+            Individual[] children = crossoverStrategy.crossover(p1, p2, crossoverRate, initialClues, rand);
 
-            mutationStrategy.mutate(children[0], mutationRate, totalEmptyCells, rand);
+            mutationStrategy.mutate(children[0], mutationRate, initialClues, rand);
             if (idx + 1 < populationSize) {
-                mutationStrategy.mutate(children[1], mutationRate, totalEmptyCells, rand);
+                mutationStrategy.mutate(children[1], mutationRate, initialClues, rand);
             }
 
             evaluateIndividual(children[0]);
@@ -193,9 +349,9 @@ public class GeneticAlgorithm {
         Individual p2 = selectionStrategy.select(population, rand);
 
         Individual[] children = crossoverStrategy.crossover(
-                p1, p2, crossoverRate, p, totalEmptyCells, rand);
+                p1, p2, crossoverRate, initialClues, rand);
 
-        mutationStrategy.mutate(children[0], mutationRate, totalEmptyCells, rand);
+        mutationStrategy.mutate(children[0], mutationRate, initialClues, rand);
 
         evaluateIndividual(children[0]);
 
@@ -204,7 +360,7 @@ public class GeneticAlgorithm {
         int worstIdx = populationSize - 1;
         int eliteCount = computeEliteCount(populationSize);
 
-        // individu top e% tidak boleh digantikan
+        // Individu top e% tidak boleh digantikan
         if (worstIdx < eliteCount) {
             return;
         }
