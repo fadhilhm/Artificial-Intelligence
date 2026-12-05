@@ -18,15 +18,8 @@ public class TournamentSelection implements Selection{
         this.tournamentSize = tournamentSize;
     }
 
-    /**
-     * Melakukan proses seleksi dengan mengadu sejumlah kandidat acak sebanyak 'tournamentSize'.
-     * 
-     * @param population Objek populasi tempat kandidat induk akan diambil
-     * @param rand       Objek Random untuk memilih indeks kandidat secara acak dari populasi
-     * @return           Salinan (clone) dari individu pemenang turnamen yang siap dijadikan parent
-     */
     @Override
-    public Individual select(Population population, Random rnd){
+    public Individual select(Population population, Random rand){
         int populationSize = population.getPopulationSize();
 
         // jika ukuran populasi lebih kecil, maka k menggunakan ukuran populasi
@@ -38,7 +31,7 @@ public class TournamentSelection implements Selection{
         // melakukan perulangan sebanyak ukuran turnamen (k) untuk mengambil kandidat secara acak
         for(int i = 0; i < actualTournamentSize; i++){
             // Pilih indeks individu secara acak dari seluruh total populasi
-            int randomIndex = rnd.nextInt(populationSize);
+            int randomIndex = rand.nextInt(populationSize);
             Individual competitor = population.getIndividual(randomIndex);
             
             // bandingkan fitness individu terbaik dengan individu lain

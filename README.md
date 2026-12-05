@@ -1,6 +1,9 @@
-cara run
+Compile dengan run command: javac Main.java
 
-1. javac Main.java
-2. ada 2 opsi:
-- java Main.java {config} {input}
-- javac Main.java {config} experiment {output}
+Jalankan kode dengan 2 opsi command di CLI
+1. java Main.java {config}.txt {PATH input}
+2. java Main.java {config}.txt experiment {output}.csv
+
+Cara pertama menggunakan input PATH, contohnya TestCases\n10_acak_01.txt
+
+Cara kedua menggunakan input dari array MAP_FILES pada Main.java
