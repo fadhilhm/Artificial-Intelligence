@@ -1,0 +1,26 @@
+# Pilihan Model Genetic Algorithm - Puzzle Lollipops
+# Tulis 'all' untuk menjalankan seluruh 16 kombinasi model (M01 - M16),
+# atau tulis daftar kode model yang diinginkan (dipisahkan baris baru / koma).
+# Contoh:
+#   M09
+#   M11
+#   M15
+#
+# Daftar Kode Model Tersedia:
+#   M01_CellState_Rank_Uniform_MultiReset
+#   M02_CellState_Rank_Uniform_SingleTweak
+#   M03_CellState_Rank_Block_MultiReset
+#   M04_CellState_Rank_Block_SingleTweak
+#   M05_CellState_Tournament4_Uniform_MultiReset
+#   M06_CellState_Tournament4_Uniform_SingleTweak
+#   M07_CellState_Tournament4_Block_MultiReset
+#   M08_CellState_Tournament4_Block_SingleTweak
+#   M09_Anchor_Rank_Uniform_MultiReset
+#   M10_Anchor_Rank_Uniform_SingleTweak
+#   M11_Anchor_Rank_Block_MultiReset
+#   M12_Anchor_Rank_Block_SingleTweak
+#   M13_Anchor_Tournament4_Uniform_MultiReset
+#   M14_Anchor_Tournament4_Uniform_SingleTweak
+#   M15_Anchor_Tournament4_Block_MultiReset
+#   M16_Anchor_Tournament4_Block_SingleTweak
+all

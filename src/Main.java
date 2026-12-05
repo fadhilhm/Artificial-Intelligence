@@ -54,6 +54,7 @@ public class Main {
     private static final String BOARD_DIR = "board";
     private static final String OUTPUT_DIR = "output";
     private static final String DEFAULT_CONFIG_FILE = "config.txt";
+    private static final String DEFAULT_MODEL_FILE = "model.txt";
 
     /** Daftar ukuran grid papan yang didukung dalam dataset */
     private static final int[] VALID_SIZES = {6, 10, 15, 20};
@@ -358,9 +359,10 @@ public class Main {
             return;
         }
 
-        // Parsing argumen opsional: <N>seed dan config=<file>
+        // Parsing argumen opsional: <N>seed, config=<file>, dan model=<file>
         int seedCount = DEFAULT_SEED_COUNT;
         String configPath = DEFAULT_CONFIG_FILE;
+        String modelPath = DEFAULT_MODEL_FILE;
 
         for (int i = optionStartIndex; i < args.length; i++) {
             String token = args[i].trim();
@@ -368,6 +370,8 @@ public class Main {
 
             if (lower.startsWith("config=")) {
                 configPath = token.substring("config=".length()).trim();
+            } else if (lower.startsWith("model=")) {
+                modelPath = token.substring("model=".length()).trim();
             } else {
                 int parsedSeeds = parseSeedCount(lower, -1);
                 if (parsedSeeds > 0) {
@@ -376,9 +380,9 @@ public class Main {
             }
         }
 
-        // Muat hyperparameter, bangun 16 kombinasi model GA, dan bangkitkan array seed deterministik
+        // Muat hyperparameter, baca daftar model terpilih dari model.txt, dan bangkitkan array seed deterministik
         GAConfig config = loadConfig(configPath);
-        List<ModelConfig> all16Models = buildAll16Models();
+        List<ModelConfig> selectedModels = loadSelectedModels(modelPath);
         int[] seedsToRun = generateExperimentSeeds(NPM_KETUA, seedCount);
 
         // Pastikan folder output tersedia
@@ -389,7 +393,7 @@ public class Main {
         System.out.println("     GENETIC ALGORITHM SOLVER & EXPERIMENT - PUZZLE LOLLIPOPS    ");
         System.out.println("=================================================================");
         System.out.println("Config File  : " + configPath + " -> " + config);
-        System.out.println("Model GA     : Semua 16 Kombinasi Model (M01 - M16)");
+        System.out.println("Model File   : " + modelPath + " -> " + formatSelectedModelsSummary(selectedModels));
         System.out.println("Mode Kasus   : " + mode.toUpperCase() + " (" + selectedCases.size() + " papan)");
         System.out.println("Jumlah Seed  : " + seedCount + " seed");
         System.out.println("CPU Threads  : " + Runtime.getRuntime().availableProcessors() + " threads tersedia, dipakai " 
@@ -402,7 +406,7 @@ public class Main {
         }
 
         // Jalankan seluruh kombinasi percobaan secara multithreading
-        List<RunResult> allResults = executeParallelExperiments(selectedCases, all16Models, config, seedsToRun);
+        List<RunResult> allResults = executeParallelExperiments(selectedCases, selectedModels, config, seedsToRun);
 
         // Simpan log lengkap eksperimen ke file CSV
         String csvPath = OUTPUT_DIR + File.separator + "hasil_eksperimen.csv";
@@ -412,8 +416,8 @@ public class Main {
         boolean printBoardToConsole = (seedCount == 1 || selectedCases.size() == 1);
         exportBestSolutionsPerCase(selectedCases, allResults, printBoardToConsole);
 
-        // Tampilkan peringkat performa seluruh 16 kombinasi model
-        printModelRanking(all16Models, allResults);
+        // Tampilkan peringkat performa kombinasi model yang dijalankan
+        printModelRanking(selectedModels, allResults);
     }
 
     /**
@@ -421,9 +425,9 @@ public class Main {
      */
     private static void printUsage() {
         System.out.println("Penggunaan CLI:");
-        System.out.println("  java -cp bin Main [mode] [parameter] [opsi_seed] [config=<file>]");
+        System.out.println("  java -cp bin Main [mode] [parameter] [opsi_seed] [config=<file>] [model=<file>]");
         System.out.println("\nDefault (tanpa argumen):");
-        System.out.println("  java -cp bin Main    : Menjalankan SEMUA test case x SEMUA 16 model x 30 seed");
+        System.out.println("  java -cp bin Main    : Menjalankan SEMUA test case x model di model.txt x 30 seed");
         System.out.println("\nMode yang tersedia:");
         System.out.println("  single <nama_file>   : Jalankan 1 test case (misal: n10_normal_02.txt)");
         System.out.println("  size <6|10|15|20>    : Jalankan semua test case pada ukuran grid tertentu");
@@ -434,7 +438,7 @@ public class Main {
         System.out.println("  java -cp bin Main single n6_hard_01.txt 1seed");
         System.out.println("  java -cp bin Main size 6 30seed");
         System.out.println("  java -cp bin Main random 20seed");
-        System.out.println("  java -cp bin Main all 30seed config=config_pop250.txt");
+        System.out.println("  java -cp bin Main all 30seed config=config_pop250.txt model=model.txt");
     }
 
     // ==================== EKSEKUSI MULTITHREADING ====================
@@ -801,7 +805,7 @@ public class Main {
         }
     }
 
-    // ==================== PEMBACAAN CONFIG & FILE BOARD ====================
+    // ==================== PEMBACAAN CONFIG, MODEL & FILE BOARD ====================
 
     /**
      * Membaca hyperparameter GA dari file konfigurasi (format key=value maupun 4 angka berurutan).
@@ -862,6 +866,104 @@ public class Main {
                     + "), menggunakan nilai default.");
         }
         return cfg;
+    }
+
+    /**
+     * Membaca daftar kombinasi model yang akan dijalankan dari file model.txt.
+     * Mendukung nilai 'all' (semua 16 model), kode pendek (M01..M16 / 1..16),
+     * maupun nama lengkap (misal M09_Anchor_Rank_Uniform_MultiReset).
+     * Jika file tidak ditemukan, otomatis membuat model.txt default berisi 'all'.
+     */
+    private static List<ModelConfig> loadSelectedModels(String modelPath) {
+        List<ModelConfig> all16 = buildAll16Models();
+        File file = new File(modelPath);
+
+        // Buat file model.txt default otomatis jika belum tersedia
+        if (!file.exists()) {
+            System.out.println("[INFO] File '" + modelPath + "' tidak ditemukan. Membuat konfigurasi model default (all)...");
+            try (PrintWriter pw = new PrintWriter(new FileWriter(file))) {
+                pw.println("# Pilihan Model Genetic Algorithm - Puzzle Lollipops");
+                pw.println("# Tulis 'all' untuk menjalankan seluruh 16 kombinasi model (M01 - M16),");
+                pw.println("# atau tulis daftar kode model yang diinginkan (dipisahkan baris baru / koma).");
+                pw.println("# Contoh:");
+                pw.println("#   M09");
+                pw.println("#   M11");
+                pw.println("#   M15");
+                pw.println("#");
+                pw.println("# Daftar Kode Model Tersedia:");
+                for (ModelConfig m : all16) {
+                    pw.println("#   " + m.modelCode);
+                }
+                pw.println("all");
+            } catch (IOException ignored) {
+            }
+            return all16;
+        }
+
+        Map<Integer, ModelConfig> selectedMap = new LinkedHashMap<>();
+        Pattern idPattern = Pattern.compile("(?i)^m?0?(\\d{1,2})(?:_.*)?$");
+
+        try (BufferedReader br = new BufferedReader(new FileReader(file))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                // Hapus komentar inline (# atau //) jika ada
+                int hashIdx = line.indexOf('#');
+                if (hashIdx >= 0) line = line.substring(0, hashIdx);
+                int slashIdx = line.indexOf("//");
+                if (slashIdx >= 0) line = line.substring(0, slashIdx);
+
+                line = line.trim();
+                if (line.isEmpty()) continue;
+
+                for (String rawToken : line.split("[,\\s]+")) {
+                    String token = rawToken.trim();
+                    if (token.isEmpty()) continue;
+
+                    if ("all".equalsIgnoreCase(token)) {
+                        return all16;
+                    }
+
+                    ModelConfig matched = null;
+
+                    // Cocokkan berdasarkan nama lengkap modelCode terlebih dahulu
+                    for (ModelConfig m : all16) {
+                        if (m.modelCode.equalsIgnoreCase(token)) {
+                            matched = m;
+                            break;
+                        }
+                    }
+
+                    // Jika belum cocok, ekstrak nomor ID model (misal M09, m9, atau 9)
+                    if (matched == null) {
+                        Matcher matcher = idPattern.matcher(token);
+                        if (matcher.matches()) {
+                            int id = Integer.parseInt(matcher.group(1));
+                            if (id >= 1 && id <= all16.size()) {
+                                matched = all16.get(id - 1);
+                            }
+                        }
+                    }
+
+                    if (matched != null) {
+                        selectedMap.put(matched.modelId, matched);
+                    } else {
+                        System.err.println("[PERINGATAN] Kode model '" + token + "' di " + modelPath + " tidak dikenal dan dilewati.");
+                    }
+                }
+            }
+        } catch (Exception e) {
+            System.err.println("[PERINGATAN] Gagal membaca " + modelPath + " (" + e.getMessage()
+                    + "), menjalankan semua 16 model.");
+            return all16;
+        }
+
+        if (selectedMap.isEmpty()) {
+            System.err.println("[PERINGATAN] Tidak ada model valid yang dipilih di " + modelPath
+                    + ", menjalankan semua 16 model.");
+            return all16;
+        }
+
+        return new ArrayList<>(selectedMap.values());
     }
 
     /**
@@ -1014,6 +1116,20 @@ public class Main {
     }
 
     // ==================== HELPER & VISUALISASI ====================
+
+    /**
+     * Membuat ringkasan teks daftar model yang terpilih untuk ditampilkan pada header konsol.
+     */
+    private static String formatSelectedModelsSummary(List<ModelConfig> selectedModels) {
+        if (selectedModels.size() == 16) {
+            return "Semua 16 Kombinasi Model (M01 - M16)";
+        }
+        List<String> codes = new ArrayList<>();
+        for (ModelConfig m : selectedModels) {
+            codes.add(String.format("M%02d", m.modelId));
+        }
+        return selectedModels.size() + " Model Terpilih (" + String.join(", ", codes) + ")";
+    }
 
     /**
      * Mengekstrak jumlah seed dari argumen CLI berpola '<N>seed' (misal '30seed' -> 30).
