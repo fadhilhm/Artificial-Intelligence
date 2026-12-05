@@ -14,6 +14,13 @@ import model.Population;
 public class TournamentSelection implements Selection{
     private  int tournamentSize;
 
+    /**
+     * Konstruktor default dengan ukuran turnamen k = 4.
+     */
+    public TournamentSelection() {
+        this.tournamentSize = 4;
+    }
+
     public TournamentSelection(int tournamentSize){
         this.tournamentSize = tournamentSize;
     }
