@@ -41,17 +41,33 @@ import selection.TournamentSelection;
  */
 public class Main {
 
+    // ==================== KONSTANTA EKSPERIMEN & DIREKTORI ====================
+
+    /** NPM ketua kelompok yang digunakan sebagai seed utama generator angka acak */
     private static final int NPM_KETUA = 25099;
+
+    /** Jumlah random seed default per kombinasi (test case x model) */
     private static final int DEFAULT_SEED_COUNT = 30;
 
+    /** Nama folder input papan, folder output hasil, dan file konfigurasi default */
     private static final String BOARD_DIR = "board";
     private static final String OUTPUT_DIR = "output";
     private static final String DEFAULT_CONFIG_FILE = "config.txt";
 
+    /** Daftar ukuran grid papan yang didukung dalam dataset */
     private static final int[] VALID_SIZES = {6, 10, 15, 20};
-    private static final long MAX_TIME_PER_RUN_MS = 15_000L;
-    private static final int STAGNATION_LIMIT_GENERATIONS = 200;
 
+    /** Batas waktu maksimal per satu kali percobaan GA (dalam milidetik) */
+    private static final long MAX_TIME_PER_RUN_MS = 15_000L;
+
+    /** Batas generasi stagnan tanpa peningkatan cost (diatur maksimal agar budget evaluasi terpakai penuh) */
+    private static final int STAGNATION_LIMIT_GENERATIONS = Integer.MAX_VALUE;
+
+    // ==================== STRUKTUR DATA INTERNAL ====================
+
+    /**
+     * Menyimpan hyperparameter Genetic Algorithm yang dibaca dari file konfigurasi.
+     */
     static class GAConfig {
         int populationSize = 100;
         double crossoverRate = 0.80;
@@ -66,6 +82,9 @@ public class Main {
         }
     }
 
+    /**
+     * Merepresentasikan satu file test case papan Puzzle Lollipops beserta metadata-nya.
+     */
     static class BoardCase {
         final String fileName;
         final String caseId;
@@ -87,6 +106,10 @@ public class Main {
         }
     }
 
+    /**
+     * Merepresentasikan satu kombinasi arsitektur/operator Genetic Algorithm
+     * (Chromosome Representation, Parent Selection, Crossover, dan Mutation).
+     */
     static class ModelConfig {
         final int modelId;
         final String modelCode;
@@ -110,14 +133,17 @@ public class Main {
                     mutationName);
         }
 
+        /** Membuat instance strategi seleksi sesuai konfigurasi model */
         Selection createSelection() {
             return "Rank".equals(selectionName) ? new RankSelection() : new TournamentSelection(4);
         }
 
+        /** Membuat instance strategi crossover sesuai konfigurasi model */
         Crossover createCrossover() {
             return "Uniform".equals(crossoverName) ? new UniformCrossover() : new BlockCrossover();
         }
 
+        /** Membuat instance strategi mutasi sesuai konfigurasi model */
         Mutation createMutation() {
             return "MultiReset".equals(mutationName)
                     ? new MultiCellRandomResetMutation()
@@ -125,6 +151,9 @@ public class Main {
         }
     }
 
+    /**
+     * Menyimpan koordinat kepala lolipop (1-based) dan arah tangkainya untuk format output solusi.
+     */
     static class LollipopPlacement {
         final int row1Based;
         final int col1Based;
@@ -137,6 +166,9 @@ public class Main {
         }
     }
 
+    /**
+     * Menyimpan seluruh metrik hasil eksekusi dari satu percobaan GA (1 papan x 1 model x 1 seed).
+     */
     static class RunResult {
         final BoardCase boardCase;
         final ModelConfig model;
@@ -171,6 +203,7 @@ public class Main {
             this.lollipops = lollipops;
         }
 
+        /** Mengembalikan baris header untuk file rekap CSV */
         static String csvHeader() {
             return "case_id,grid_size,difficulty,case_num,model_id,model_code,"
                  + "chromosome_type,selection,crossover,mutation,"
@@ -179,6 +212,7 @@ public class Main {
                  + "solved,evaluations_used,generations_run,elapsed_ms";
         }
 
+        /** Mengonversi hasil satu percobaan menjadi satu baris format CSV */
         String toCsvRow() {
             return String.format(Locale.US,
                     "%s,%d,%s,%d,%d,%s,%s,%s,%s,%s,%d,%.4f,%.4f,%.4f,%d,%d,%d,%d,%.5f,%.8f,%b,%d,%d,%d",
@@ -211,9 +245,16 @@ public class Main {
 
     // ==================== ENTRY POINT (FULL CLI) ====================
 
+    /**
+     * Titik masuk utama program CLI.
+     * Mem-parsing argumen perintah, memuat test case & konfigurasi, menjalankan eksperimen
+     * secara paralel, lalu mengekspor log CSV dan file solusi terbaik per papan.
+     */
     public static void main(String[] args) {
+        // Gunakan Locale.US agar pemisah desimal selalu titik (.) pada output dan CSV
         Locale.setDefault(Locale.US);
 
+        // Tampilkan panduan penggunaan jika pengguna meminta bantuan
         if (args.length > 0 && ("--help".equalsIgnoreCase(args[0]) || "-h".equalsIgnoreCase(args[0]))) {
             printUsage();
             return;
@@ -277,6 +318,7 @@ public class Main {
             }
         }
 
+        // Validasi keberadaan file test case sebelum memulai eksperimen
         if (selectedCases.isEmpty()) {
             System.err.println("[ERROR] Tidak ada file test case yang ditemukan di folder '" + BOARD_DIR + "/'.");
             System.err.println("Pastikan format nama file sesuai: n{ukuran}_{kesulitan}_{nomor}.txt (contoh: n6_normal_01.txt)");
@@ -301,12 +343,15 @@ public class Main {
             }
         }
 
+        // Muat hyperparameter, bangun 16 kombinasi model GA, dan bangkitkan array seed deterministik
         GAConfig config = loadConfig(configPath);
         List<ModelConfig> all16Models = buildAll16Models();
         int[] seedsToRun = generateExperimentSeeds(NPM_KETUA, seedCount);
 
+        // Pastikan folder output tersedia
         new File(OUTPUT_DIR).mkdirs();
 
+        // Tampilkan ringkasan konfigurasi eksperimen di konsol
         System.out.println("=================================================================");
         System.out.println("     GENETIC ALGORITHM SOLVER & EXPERIMENT - PUZZLE LOLLIPOPS    ");
         System.out.println("=================================================================");
@@ -314,7 +359,8 @@ public class Main {
         System.out.println("Model GA     : Semua 16 Kombinasi Model (M01 - M16)");
         System.out.println("Mode Kasus   : " + mode.toUpperCase() + " (" + selectedCases.size() + " papan)");
         System.out.println("Jumlah Seed  : " + seedCount + " seed");
-        System.out.println("CPU Threads  : " + Runtime.getRuntime().availableProcessors() + " core tersedia");
+        System.out.println("CPU Threads  : " + Runtime.getRuntime().availableProcessors() + " threads tersedia, dipakai " 
+                            + (Runtime.getRuntime().availableProcessors() / 2 + 1) + " threads");
 
         System.out.println("\nDaftar Test Case yang Dijalankan:");
         for (BoardCase bc : selectedCases) {
@@ -322,17 +368,24 @@ public class Main {
                     bc.fileName, bc.gridSize, bc.gridSize, bc.difficulty, bc.evaluationBudget);
         }
 
+        // Jalankan seluruh kombinasi percobaan secara multithreading
         List<RunResult> allResults = executeParallelExperiments(selectedCases, all16Models, config, seedsToRun);
 
+        // Simpan log lengkap eksperimen ke file CSV
         String csvPath = OUTPUT_DIR + File.separator + "hasil_eksperimen.csv";
         saveResultsToCsv(csvPath, allResults);
 
+        // Ekspor file solusi terbaik untuk masing-masing test case (cetak grid jika 1 seed atau 1 papan)
         boolean printBoardToConsole = (seedCount == 1 || selectedCases.size() == 1);
         exportBestSolutionsPerCase(selectedCases, allResults, printBoardToConsole);
 
+        // Tampilkan peringkat performa seluruh 16 kombinasi model
         printModelRanking(all16Models, allResults);
     }
 
+    /**
+     * Menampilkan informasi sintaks dan contoh perintah CLI di terminal.
+     */
     private static void printUsage() {
         System.out.println("Penggunaan CLI:");
         System.out.println("  java -cp bin Main [mode] [parameter] [opsi_seed] [config=<file>]");
@@ -353,12 +406,16 @@ public class Main {
 
     // ==================== EKSEKUSI MULTITHREADING ====================
 
+    /**
+     * Menjalankan seluruh kombinasi (test case x model x seed) secara paralel
+     * memanfaatkan seluruh core CPU yang tersedia melalui FixedThreadPool.
+     */
     private static List<RunResult> executeParallelExperiments(List<BoardCase> cases,
                                                             List<ModelConfig> models,
                                                             GAConfig config,
                                                             int[] seeds) {
         int totalTasks = cases.size() * models.size() * seeds.length;
-        int numThreads = Runtime.getRuntime().availableProcessors();
+        int numThreads = Runtime.getRuntime().availableProcessors() / 2 + 1;
         ExecutorService executor = Executors.newFixedThreadPool(numThreads);
 
         System.out.printf("%nMemulai eksekusi %d percobaan menggunakan %d thread...%n", totalTasks, numThreads);
@@ -367,6 +424,7 @@ public class Main {
         List<Callable<RunResult>> callables = new ArrayList<>(totalTasks);
         AtomicInteger completedCounter = new AtomicInteger(0);
 
+        // Daftarkan setiap kombinasi (papan, model, seed) sebagai tugas paralel independen
         for (BoardCase bc : cases) {
             for (ModelConfig model : models) {
                 for (int sIdx = 0; sIdx < seeds.length; sIdx++) {
@@ -388,6 +446,7 @@ public class Main {
 
         List<RunResult> results = new ArrayList<>(totalTasks);
         try {
+            // Eksekusi seluruh antrean tugas dan kumpulkan hasilnya
             List<Future<RunResult>> futures = executor.invokeAll(callables);
             for (Future<RunResult> f : futures) {
                 results.add(f.get());
@@ -404,10 +463,15 @@ public class Main {
         return results;
     }
 
+    /**
+     * Menjalankan satu siklus hidup lengkap Genetic Algorithm untuk satu test case,
+     * satu kombinasi operator model, dan satu random seed.
+     */
     private static RunResult runSingleGA(BoardCase bc, ModelConfig model, GAConfig config,
                                          int seedIndex, int seedValue) {
         long startTime = System.currentTimeMillis();
 
+        // Inisialisasi mesin GA dengan parameter dan operator yang ditentukan
         GeneticAlgorithm ga = new GeneticAlgorithm(
                 bc.gridSize,
                 bc.initialClues,
@@ -421,11 +485,13 @@ public class Main {
                 EvolutionModel.GENERATIONAL
         );
 
+        // Bangkitkan populasi awal secara acak sesuai tipe representasi kromosom
         Population population = new Population(config.populationSize);
         for (int i = 0; i < config.populationSize; i++) {
             population.setIndividual(i, ga.createRandomIndividual(model.chromosomeType));
         }
 
+        // Evaluasi populasi awal dan urutkan dari fitness tertinggi
         ga.evaluatePopulation(population);
         population.sortByFitness();
 
@@ -434,6 +500,7 @@ public class Main {
         int stagnantGenerations = 0;
         int generationsRun = 0;
 
+        // Loop evolusi hingga budget evaluasi habis, solusi valid ditemukan, atau timeout
         while (ga.getEvaluationCount() < bc.evaluationBudget) {
             if (ga.isSolved(globalBest)) {
                 break;
@@ -451,10 +518,12 @@ public class Main {
             population.sortByFitness();
             Individual currentBest = population.getIndividual(0);
 
+            // Simpan individu terbaik sepanjang sejarah evolusi (elitism global)
             if (currentBest.getCost() < globalBest.getCost()) {
                 globalBest = currentBest.getClone();
             }
 
+            // Pantau jumlah generasi stagnan
             if (Math.abs(globalBest.getCost() - lastBestCost) < 1e-9) {
                 stagnantGenerations++;
             } else {
@@ -476,6 +545,10 @@ public class Main {
 
     // ==================== OUTPUT SOLUSI & REKAP CSV ====================
 
+    /**
+     * Mengekstrak daftar posisi lolipop (koordinat kepala 1-based & arah tangkai)
+     * dari papan 2D hasil terjemahan kromosom individu terbaik.
+     */
     private static List<LollipopPlacement> extractLollipops(Individual ind, int n) {
         int[][] grid = ind.decodeBoard().grid;
         List<LollipopPlacement> list = new ArrayList<>();
@@ -489,6 +562,7 @@ public class Main {
                     else if (c > 0 && grid[r][c - 1] == Individual.CELL_H_LINE) dir = "LEFT";
                     else if (c < n - 1 && grid[r][c + 1] == Individual.CELL_H_LINE) dir = "RIGHT";
 
+                    // Konversi indeks 0-based ke koordinat 1-based sesuai spesifikasi output
                     list.add(new LollipopPlacement(r + 1, c + 1, dir));
                 }
             }
@@ -496,6 +570,10 @@ public class Main {
         return list;
     }
 
+    /**
+     * Menampilkan ringkasan statistik per test case di konsol serta menyimpan
+     * file solusi terbaik (solusi_<case_id>.txt) ke folder output/.
+     */
     private static void exportBestSolutionsPerCase(List<BoardCase> cases,
                                                    List<RunResult> allResults,
                                                    boolean printBoardToConsole) {
@@ -513,6 +591,7 @@ public class Main {
             }
             if (caseResults.isEmpty()) continue;
 
+            // Cari run dengan bestCost terendah di antara seluruh model dan seed untuk papan ini
             RunResult bestRun = Collections.min(caseResults, Comparator.comparingDouble(r -> r.bestCost));
             double meanCost = caseResults.stream().mapToDouble(r -> r.bestCost).average().orElse(0.0);
             double solveRate = 100.0 * caseResults.stream().filter(r -> r.solved).count() / caseResults.size();
@@ -523,9 +602,11 @@ public class Main {
             System.out.printf(Locale.US, "%-18s %-8s %-12.5f %-12.5f %-12s %-10d%n",
                     bc.caseId, gridStr, meanCost, bestRun.bestCost, solveRateStr, bestRun.lollipops.size());
 
+            // Tulis solusi terbaik ke file teks
             String outFileName = OUTPUT_DIR + File.separator + "solusi_" + bc.caseId + ".txt";
             writeSolutionFile(outFileName, bestRun);
 
+            // Cetak detail koordinat & visualisasi ASCII papan jika dijalankan dalam mode ringkas
             if (printBoardToConsole) {
                 System.out.println("\n--- Detail Keluaran Solusi (" + bc.caseId + " | Model: " + bestRun.model.modelCode + ") ---");
                 System.out.printf(Locale.US, "%d %.5f%n", bestRun.lollipops.size(), bestRun.bestCost);
@@ -538,13 +619,20 @@ public class Main {
         }
     }
 
+    /**
+     * Menulis file output solusi individual sesuai format tugas beserta komentar visualisasi grid.
+     */
     private static void writeSolutionFile(String filePath, RunResult bestRun) {
         try (PrintWriter pw = new PrintWriter(new FileWriter(filePath))) {
+            // Baris pertama: jumlah lolipop terpasang dan nilai best cost (5 desimal)
             pw.printf(Locale.US, "%d %.5f%n", bestRun.lollipops.size(), bestRun.bestCost);
+
+            // Baris berikutnya: daftar koordinat dan arah tangkai setiap lolipop
             for (LollipopPlacement lp : bestRun.lollipops) {
                 pw.printf("%d %d %s%n", lp.row1Based, lp.col1Based, lp.stickDir);
             }
 
+            // Tambahkan informasi model dan visualisasi papan sebagai referensi tambahan
             pw.println("\n# Model: " + bestRun.model.modelCode);
             pw.println("# Visualisasi Grid Solusi:");
             int[][] grid = bestRun.bestIndividual.decodeBoard().grid;
@@ -561,11 +649,16 @@ public class Main {
         }
     }
 
+    /**
+     * Mengelompokkan hasil berdasarkan kombinasi model dan mencetak tabel peringkat
+     * dari rata-rata cost terendah hingga tertinggi.
+     */
     private static void printModelRanking(List<ModelConfig> models, List<RunResult> results) {
         Map<Integer, List<RunResult>> grouped = new LinkedHashMap<>();
         for (ModelConfig m : models) grouped.put(m.modelId, new ArrayList<>());
         for (RunResult r : results) grouped.get(r.model.modelId).add(r);
 
+        // Urutkan model berdasarkan Mean Cost menaik (terkecil = terbaik)
         List<ModelConfig> sorted = new ArrayList<>(models);
         sorted.sort(Comparator.comparingDouble(m ->
                 grouped.get(m.modelId).stream().mapToDouble(r -> r.bestCost).average().orElse(Double.MAX_VALUE)));
@@ -585,6 +678,9 @@ public class Main {
         }
     }
 
+    /**
+     * Menyimpan seluruh baris catatan eksperimen ke dalam satu file CSV.
+     */
     private static void saveResultsToCsv(String filePath, List<RunResult> results) {
         try (PrintWriter pw = new PrintWriter(new FileWriter(filePath))) {
             pw.println(RunResult.csvHeader());
@@ -600,10 +696,15 @@ public class Main {
 
     // ==================== PEMBACAAN CONFIG & FILE BOARD ====================
 
+    /**
+     * Membaca hyperparameter GA dari file konfigurasi (format key=value maupun 4 angka berurutan).
+     * Jika file tidak ditemukan, otomatis membuat file config.txt berisi nilai default.
+     */
     private static GAConfig loadConfig(String configPath) {
         GAConfig cfg = new GAConfig();
         File file = new File(configPath);
 
+        // Buat file konfigurasi default otomatis jika belum tersedia
         if (!file.exists()) {
             System.out.println("[INFO] File '" + configPath + "' tidak ditemukan. Membuat konfigurasi default...");
             try (PrintWriter pw = new PrintWriter(new FileWriter(file))) {
@@ -622,9 +723,11 @@ public class Main {
             String line;
             while ((line = br.readLine()) != null) {
                 line = line.trim();
+                // Abaikan baris kosong dan komentar
                 if (line.isEmpty() || line.startsWith("#") || line.startsWith("//")) continue;
 
                 if (line.contains("=") || line.contains(":")) {
+                    // Parsing format key=value atau key:value
                     String[] parts = line.split("[=:]", 2);
                     String key = parts[0].trim().toLowerCase();
                     double val = Double.parseDouble(parts[1].trim());
@@ -634,6 +737,7 @@ public class Main {
                     else if (key.contains("mut") || key.equals("pm")) cfg.mutationRate = val;
                     else if (key.contains("elit") || key.equals("e")) cfg.elitismRate = val;
                 } else {
+                    // Alternatif: parsing daftar angka mentah berurutan
                     for (String token : line.split("\\s+")) {
                         rawNumbers.add(Double.parseDouble(token));
                     }
@@ -653,6 +757,9 @@ public class Main {
         return cfg;
     }
 
+    /**
+     * Memuat satu file test case berdasarkan nama file di dalam folder board/.
+     */
     private static BoardCase loadSingleBoardByName(String rawInput) {
         String cleanName = new File(rawInput).getName();
         if (!cleanName.endsWith(".txt")) {
@@ -666,6 +773,9 @@ public class Main {
         return parseBoardFile(f);
     }
 
+    /**
+     * Memuat seluruh test case (3 normal + 2 hard) untuk ukuran grid tertentu.
+     */
     private static List<BoardCase> loadBoardsBySizeGroup(int size) {
         List<BoardCase> list = new ArrayList<>();
         for (int num = 1; num <= 3; num++) {
@@ -679,6 +789,10 @@ public class Main {
         return list;
     }
 
+    /**
+     * Memilih 3 papan normal dan 2 papan hard secara acak (deterministik berdasarkan seed)
+     * dari seluruh ukuran grid yang tersedia.
+     */
     private static List<BoardCase> loadRandomMixedSizeBoards(int seed) {
         List<BoardCase> all = loadAllBoards();
         List<BoardCase> normals = new ArrayList<>();
@@ -699,6 +813,9 @@ public class Main {
         return selected;
     }
 
+    /**
+     * Memuat seluruh 20 test case dari semua ukuran grid (6, 10, 15, dan 20).
+     */
     private static List<BoardCase> loadAllBoards() {
         List<BoardCase> all = new ArrayList<>();
         for (int size : VALID_SIZES) {
@@ -707,6 +824,9 @@ public class Main {
         return all;
     }
 
+    /**
+     * Mencari file papan dengan penamaan 2 digit (01) maupun 1 digit (1) lalu mem-parsing isinya.
+     */
     private static BoardCase resolveAndLoadBoard(int size, String difficulty, int num) {
         String nameTwoDigits = String.format("n%d_%s_%02d.txt", size, difficulty, num);
         File f1 = new File(BOARD_DIR, nameTwoDigits);
@@ -722,12 +842,16 @@ public class Main {
         return null;
     }
 
+    /**
+     * Membaca file teks papan Puzzle Lollipops menjadi objek BoardCase berisi array initialClues 1D.
+     */
     private static BoardCase parseBoardFile(File file) {
         String fileName = file.getName();
         String caseId = fileName.endsWith(".txt")
                 ? fileName.substring(0, fileName.length() - 4)
                 : fileName;
 
+        // Ekstrak tingkat kesulitan dan nomor kasus dari nama file (n{size}_{difficulty}_{num})
         String difficulty = "normal";
         int caseNumber = 1;
         String[] nameParts = caseId.split("_");
@@ -743,9 +867,11 @@ public class Main {
             String firstLine = br.readLine();
             if (firstLine == null) return null;
 
+            // Baris pertama berisi ukuran sisi grid N
             int gridSize = Integer.parseInt(firstLine.trim().split("\\s+")[0]);
             int[] clues = new int[gridSize * gridSize];
 
+            // Baca N baris berikutnya dan konversi simbol karakter menjadi kode konstanta sel
             for (int r = 0; r < gridSize; r++) {
                 String rowStr = br.readLine();
                 if (rowStr == null) {
@@ -770,15 +896,21 @@ public class Main {
         }
     }
 
+    /**
+     * Menentukan batas maksimal evaluasi fitness (evaluation budget) berdasarkan ukuran grid papan.
+     */
     private static int getBudgetForSize(int gridSize) {
-        if (gridSize <= 6) return 10_000;
-        if (gridSize <= 10) return 50_000;
-        if (gridSize <= 15) return 200_000;
-        return 500_000;
+        if (gridSize <= 6) return 20_000;
+        if (gridSize <= 10) return 100_000;
+        if (gridSize <= 15) return 400_000;
+        return 1_000_000;
     }
 
     // ==================== HELPER & VISUALISASI ====================
 
+    /**
+     * Mengekstrak jumlah seed dari argumen CLI berpola '<N>seed' (misal '30seed' -> 30).
+     */
     private static int parseSeedCount(String scopeArg, int fallback) {
         if ("single_seed".equals(scopeArg)) {
             return 1;
@@ -790,6 +922,10 @@ public class Main {
         return fallback;
     }
 
+    /**
+     * Membangkitkan daftar random seed eksperimen secara deterministik menggunakan NPM ketua
+     * pada rentang [0, 2^16].
+     */
     private static int[] generateExperimentSeeds(int npmKetua, int count) {
         Random rand = new Random(npmKetua);
         int[] seeds = new int[count];
@@ -800,6 +936,10 @@ public class Main {
         return seeds;
     }
 
+    /**
+     * Membentuk seluruh 16 kombinasi model Genetic Algorithm (2^4) dari hasil
+     * perkalian kartesian 2 representasi kromosom, 2 seleksi, 2 crossover, dan 2 mutasi.
+     */
     private static List<ModelConfig> buildAll16Models() {
         Individual.ChromosomeType[] types = {
             Individual.ChromosomeType.CELL_STATE,
@@ -823,6 +963,9 @@ public class Main {
         return models;
     }
 
+    /**
+     * Mencetak representasi visual grid papan solusi ke terminal dalam bentuk karakter ASCII.
+     */
     private static void printDecodedBoard(int[][] grid, int n) {
         for (int r = 0; r < n; r++) {
             StringBuilder sb = new StringBuilder("  ");
@@ -833,6 +976,9 @@ public class Main {
         }
     }
 
+    /**
+     * Mengonversi kode konstanta nilai sel menjadi karakter tampilan papan ('O', '-', '|', atau '.').
+     */
     private static char cellToChar(int cellVal) {
         switch (cellVal) {
             case Individual.CELL_CIRCLE: return 'O';

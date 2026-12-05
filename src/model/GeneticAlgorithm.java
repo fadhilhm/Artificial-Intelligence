@@ -69,28 +69,38 @@ public class GeneticAlgorithm {
         int len = gridSize * gridSize;
         int[] chromosome = new int[len];
 
+        double anchorSpawnProb = 0.20; // ~20% sel menjadi kepala lolipop di generasi awal
+        double cellEmptyProb = 0.65;   // ~65% sel kosong di generasi awal
+
         for (int i = 0; i < len; i++) {
             int clue = (initialClues != null) ? initialClues[i] : Individual.CELL_EMPTY;
 
             if (type == Individual.ChromosomeType.CELL_STATE) {
-                chromosome[i] = (clue != Individual.CELL_EMPTY) ? clue : rand.nextInt(4);
+                if (clue != Individual.CELL_EMPTY) {
+                    chromosome[i] = clue;
+                } else if (rand.nextDouble() < cellEmptyProb) {
+                    chromosome[i] = Individual.CELL_EMPTY;
+                } else {
+                    chromosome[i] = 1 + rand.nextInt(3); // CIRCLE (1), H_LINE (2), atau V_LINE (3)
+                }
             } else {
                 // LOLLIPOP_ANCHOR
                 if (clue == Individual.CELL_H_LINE || clue == Individual.CELL_V_LINE) {
+                    chromosome[i] = Individual.ANCHOR_NONE;
+                } else if (clue != Individual.CELL_CIRCLE && rand.nextDouble() >= anchorSpawnProb) {
                     chromosome[i] = Individual.ANCHOR_NONE;
                 } else {
                     int r = i / gridSize;
                     int c = i % gridSize;
                     List<Integer> candidates = new ArrayList<>();
-                    if (clue != Individual.CELL_CIRCLE) {
-                        candidates.add(Individual.ANCHOR_NONE);
-                    }
                     if (r > 0) candidates.add(Individual.ANCHOR_UP);
                     if (r < gridSize - 1) candidates.add(Individual.ANCHOR_DOWN);
                     if (c > 0) candidates.add(Individual.ANCHOR_LEFT);
                     if (c < gridSize - 1) candidates.add(Individual.ANCHOR_RIGHT);
 
-                    chromosome[i] = candidates.get(rand.nextInt(candidates.size()));
+                    chromosome[i] = candidates.isEmpty()
+                            ? Individual.ANCHOR_NONE
+                            : candidates.get(rand.nextInt(candidates.size()));
                 }
             }
         }

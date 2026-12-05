@@ -131,14 +131,7 @@ public class Individual implements Comparable<Individual> {
             int r = i / gridSize;
             int c = i % gridSize;
 
-            // 1. Tempatkan kepala lingkaran (O) di (r, c)
-            if (grid[r][c] != CELL_EMPTY) {
-                collisions++; // Tabrakan: sel kepala sudah ditempati tangkai lolipop lain
-            } else {
-                grid[r][c] = CELL_CIRCLE;
-            }
-
-            // 2. Tentukan koordinat dan jenis garis tangkai berdasarkan arah
+            // Tentukan koordinat dan jenis garis tangkai berdasarkan arah
             int stickR = r;
             int stickC = c;
             int stickType = CELL_EMPTY;
@@ -162,12 +155,20 @@ public class Individual implements Comparable<Individual> {
                     break;
             }
 
-            // 3. Validasi batas papan & tabrakan pada posisi tangkai
-            if (stickR < 0 || stickR >= gridSize || stickC < 0 || stickC >= gridSize) {
-                collisions++; // Tangkai keluar dari batas papan
-            } else if (grid[stickR][stickC] != CELL_EMPTY) {
-                collisions++; // Tabrakan: sel tangkai sudah terisi kepala/tangkai lain
-            } else {
+            // Validasi batas papan & tabrakan secara atomik agar tidak menggambar tangkai tanpa kepala
+            boolean headOccupied = (grid[r][c] != CELL_EMPTY);
+            boolean stickOutOfBounds = (stickR < 0 || stickR >= gridSize || stickC < 0 || stickC >= gridSize);
+            boolean stickOccupied = !stickOutOfBounds && (grid[stickR][stickC] != CELL_EMPTY);
+
+            if (headOccupied) {
+                collisions++; // Tabrakan: sel kepala sudah ditempati tangkai/kepala lolipop lain
+            }
+            if (stickOutOfBounds || stickOccupied) {
+                collisions++; // Tangkai keluar dari batas papan atau menabrak bagian lain
+            }
+
+            if (!headOccupied && !stickOutOfBounds && !stickOccupied) {
+                grid[r][c] = CELL_CIRCLE;
                 grid[stickR][stickC] = stickType;
             }
         }

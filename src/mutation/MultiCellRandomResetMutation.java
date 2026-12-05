@@ -26,12 +26,17 @@ public class MultiCellRandomResetMutation implements Mutation {
     /**
      * Logika CELL_STATE:
      * Sel yang merupakan clue awal dikunci. Sel bebas yang terkena mutationRate
-     * diacak ulang ke nilai 0..3 yang berbeda dari nilai sebelumnya.
+     * diacak ulang ke nilai 0..3 yang berbeda dari nilai sebelumnya (dengan
+     * kecenderungan kembali ke sel kosong agar papan tidak terlalu padat).
      */
     private void mutateCellState(Individual individual, double mutationRate,
                                  int[] initialClues, Random rand) {
         int[] chromosome = individual.getChromosome();
         boolean isMutated = false;
+
+        // Normalisasi probabilitas per sel terhadap luas papan agar jumlah sel bermutasi
+        // tetap proporsional (~3-4 sel) pada ukuran grid 6x6 hingga 20x20
+        double normalizedCellRate = Math.min(mutationRate, (mutationRate * 36.0) / chromosome.length);
 
         for (int i = 0; i < chromosome.length; i++) {
             // Lewati sel jika merupakan petunjuk awal (clue)
@@ -39,12 +44,18 @@ public class MultiCellRandomResetMutation implements Mutation {
                 continue;
             }
 
-            if (rand.nextDouble() < mutationRate) {
+            if (rand.nextDouble() < normalizedCellRate) {
                 int currentVal = chromosome[i];
                 int newVal;
-                do {
-                    newVal = rand.nextInt(4); // 0..3
-                } while (newVal == currentVal);
+
+                // Beri kecenderungan 60% kembali ke CELL_EMPTY agar papan tidak penuh sesak
+                if (currentVal != Individual.CELL_EMPTY && rand.nextDouble() < 0.60) {
+                    newVal = Individual.CELL_EMPTY;
+                } else {
+                    do {
+                        newVal = rand.nextInt(4); // 0..3
+                    } while (newVal == currentVal);
+                }
 
                 chromosome[i] = newVal;
                 isMutated = true;
@@ -62,13 +73,17 @@ public class MultiCellRandomResetMutation implements Mutation {
      * Logika LOLLIPOP_ANCHOR:
      * - Jika sel adalah clue LINGKARAN (O), kepala tetap dipertahankan dan hanya arah tangkainya (1..4) yang diacak.
      * - Jika sel adalah clue GARIS (— atau |), sel tidak boleh menjadi kepala (tetap ANCHOR_NONE).
-     * - Jika sel bebas, diacak ke kandidat valid (0 atau arah 1..4 yang tidak keluar batas papan).
+     * - Jika sel bebas, diacak ke kandidat valid (0 atau arah 1..4 yang tidak keluar batas papan)
+     *   dengan peluang penghapusan berlebih agar kepadatan lolipop tetap terjaga.
      */
     private void mutateLollipopAnchor(Individual individual, double mutationRate,
                                       int[] initialClues, Random rand) {
         int[] chromosome = individual.getChromosome();
         int gridSize = individual.getGridSize();
         boolean isMutated = false;
+
+        // Normalisasi probabilitas per sel terhadap luas papan agar tidak merusak struktur papan besar
+        double normalizedCellRate = Math.min(mutationRate, (mutationRate * 36.0) / chromosome.length);
 
         for (int i = 0; i < chromosome.length; i++) {
             int clue = (initialClues != null) ? initialClues[i] : Individual.CELL_EMPTY;
@@ -78,20 +93,36 @@ public class MultiCellRandomResetMutation implements Mutation {
                 continue;
             }
 
-            if (rand.nextDouble() < mutationRate) {
+            if (rand.nextDouble() < normalizedCellRate) {
                 int r = i / gridSize;
                 int c = i % gridSize;
-                List<Integer> candidates = getValidAnchorCandidates(r, c, gridSize, clue);
-
-                // Hapus nilai saat ini dari kandidat jika masih ada pilihan lain
                 int currentVal = chromosome[i];
-                if (candidates.size() > 1) {
-                    candidates.remove(Integer.valueOf(currentVal));
-                }
+                List<Integer> validDirs = getValidDirections(r, c, gridSize);
 
-                if (!candidates.isEmpty()) {
-                    chromosome[i] = candidates.get(rand.nextInt(candidates.size()));
+                if (clue == Individual.CELL_CIRCLE) {
+                    // Clue lingkaran wajib tetap punya tangkai: pilih arah lain yang valid
+                    validDirs.remove(Integer.valueOf(currentVal));
+                    if (!validDirs.isEmpty()) {
+                        chromosome[i] = validDirs.get(rand.nextInt(validDirs.size()));
+                        isMutated = true;
+                    }
+                } else if (currentVal != Individual.ANCHOR_NONE) {
+                    // Hapus nilai saat ini dari kandidat jika masih ada pilihan lain
+                    validDirs.remove(Integer.valueOf(currentVal));
+
+                    // Jika sudah berisi lolipop: 65% peluang dihapus (ANCHOR_NONE), 35% diputar arahnya
+                    if (validDirs.isEmpty() || rand.nextDouble() < 0.65) {
+                        chromosome[i] = Individual.ANCHOR_NONE;
+                    } else {
+                        chromosome[i] = validDirs.get(rand.nextInt(validDirs.size()));
+                    }
                     isMutated = true;
+                } else {
+                    // Jika sebelumnya kosong (ANCHOR_NONE): pasang lolipop baru dengan arah valid
+                    if (!validDirs.isEmpty()) {
+                        chromosome[i] = validDirs.get(rand.nextInt(validDirs.size()));
+                        isMutated = true;
+                    }
                 }
             }
         }
@@ -104,15 +135,10 @@ public class MultiCellRandomResetMutation implements Mutation {
     }
 
     /**
-     * Mengembalikan daftar gen anchor yang valid secara batas papan dan sesuai dengan clue di sel (r, c).
+     * Mengembalikan daftar arah tangkai (1..4) yang valid secara batas papan dari sel (r, c).
      */
-    private List<Integer> getValidAnchorCandidates(int r, int c, int gridSize, int clue) {
+    private List<Integer> getValidDirections(int r, int c, int gridSize) {
         List<Integer> candidates = new ArrayList<>();
-
-        // Jika bukan clue lingkaran, opsi kosong (0) diperbolehkan
-        if (clue != Individual.CELL_CIRCLE) {
-            candidates.add(Individual.ANCHOR_NONE);
-        }
 
         // Filter arah tangkai agar tidak keluar dari batas papan
         if (r > 0) candidates.add(Individual.ANCHOR_UP);
