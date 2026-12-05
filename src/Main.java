@@ -18,6 +18,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -240,6 +241,38 @@ public class Main {
                     evaluationsUsed,
                     generationsRun,
                     elapsedMs);
+        }
+    }
+
+    /**
+     * Menyimpan ringkasan metrik agregat per model atau per komponen operator untuk keperluan evaluasi.
+     */
+    static class ModelSummary {
+        final ModelConfig model;
+        final int totalRuns;
+        final long solvedCount;
+        final double solveRate;
+        final double bestCost;
+        final double meanCost;
+        final double stdDevCost;
+        final double avgEvaluations;
+        final double avgElapsedMs;
+
+        ModelSummary(ModelConfig model, List<RunResult> list) {
+            this.model = model;
+            this.totalRuns = list.size();
+            this.solvedCount = list.stream().filter(r -> r.solved).count();
+            this.solveRate = totalRuns == 0 ? 0.0 : (100.0 * solvedCount / totalRuns);
+            this.bestCost = list.stream().mapToDouble(r -> r.bestCost).min().orElse(Double.MAX_VALUE);
+            this.meanCost = list.stream().mapToDouble(r -> r.bestCost).average().orElse(0.0);
+
+            double variance = list.stream()
+                    .mapToDouble(r -> Math.pow(r.bestCost - this.meanCost, 2))
+                    .average()
+                    .orElse(0.0);
+            this.stdDevCost = Math.sqrt(variance);
+            this.avgEvaluations = list.stream().mapToDouble(r -> r.evaluationsUsed).average().orElse(0.0);
+            this.avgElapsedMs = list.stream().mapToDouble(r -> r.elapsedMs).average().orElse(0.0);
         }
     }
 
@@ -578,9 +611,9 @@ public class Main {
                                                    List<RunResult> allResults,
                                                    boolean printBoardToConsole) {
         System.out.println("\n=== RINGKASAN HASIL PER TEST CASE ===");
-        System.out.printf("%-18s %-8s %-12s %-12s %-12s %-10s%n",
+        System.out.printf("%-18s %-8s %12s %12s %12s %10s%n",
                 "Test Case", "Grid", "Mean Cost", "Best Cost", "Solve Rate", "Lollipops");
-        System.out.println("----------------------------------------------------------------------------");
+        System.out.println("-----------------------------------------------------------------------------");
 
         for (BoardCase bc : cases) {
             List<RunResult> caseResults = new ArrayList<>();
@@ -599,7 +632,7 @@ public class Main {
             String gridStr = bc.gridSize + "x" + bc.gridSize;
             String solveRateStr = String.format(Locale.US, "%.1f%%", solveRate);
 
-            System.out.printf(Locale.US, "%-18s %-8s %-12.5f %-12.5f %-12s %-10d%n",
+            System.out.printf(Locale.US, "%-18s %-8s %12.5f %12.5f %12s %10d%n",
                     bc.caseId, gridStr, meanCost, bestRun.bestCost, solveRateStr, bestRun.lollipops.size());
 
             // Tulis solusi terbaik ke file teks
@@ -651,31 +684,105 @@ public class Main {
 
     /**
      * Mengelompokkan hasil berdasarkan kombinasi model dan mencetak tabel peringkat
-     * dari rata-rata cost terendah hingga tertinggi.
+     * lengkap dengan metrik Solve Rate, Best Cost, Mean Cost, Std Dev, Avg Evals, dan Avg Time,
+     * serta ringkasan evaluasi per komponen operator.
      */
     private static void printModelRanking(List<ModelConfig> models, List<RunResult> results) {
         Map<Integer, List<RunResult>> grouped = new LinkedHashMap<>();
         for (ModelConfig m : models) grouped.put(m.modelId, new ArrayList<>());
         for (RunResult r : results) grouped.get(r.model.modelId).add(r);
 
-        // Urutkan model berdasarkan Mean Cost menaik (terkecil = terbaik)
-        List<ModelConfig> sorted = new ArrayList<>(models);
-        sorted.sort(Comparator.comparingDouble(m ->
-                grouped.get(m.modelId).stream().mapToDouble(r -> r.bestCost).average().orElse(Double.MAX_VALUE)));
-
-        System.out.println("\n=== PERINGKAT KOMBINASI MODEL (RATA-RATA COST TERENDAH) ===");
-        System.out.printf("%-6s %-48s %-12s %-12s%n", "Rank", "Model Code", "Mean Cost", "Solve Rate");
-        System.out.println("--------------------------------------------------------------------------------");
-        for (int i = 0; i < sorted.size(); i++) {
-            ModelConfig m = sorted.get(i);
-            List<RunResult> list = grouped.get(m.modelId);
-            double meanCost = list.stream().mapToDouble(r -> r.bestCost).average().orElse(0.0);
-            double solveRate = 100.0 * list.stream().filter(r -> r.solved).count() / list.size();
-            String solveRateStr = String.format(Locale.US, "%.1f%%", solveRate);
-
-            System.out.printf(Locale.US, "%-6d %-48s %-12.5f %-12s%n",
-                    (i + 1), m.modelCode, meanCost, solveRateStr);
+        // Hitung ringkasan statistik untuk setiap kombinasi model
+        List<ModelSummary> summaries = new ArrayList<>();
+        for (ModelConfig m : models) {
+            summaries.add(new ModelSummary(m, grouped.get(m.modelId)));
         }
+
+        // Urutkan berdasarkan Solve Rate tertinggi -> Mean Cost terendah -> Best Cost terendah -> Avg Evals terendah
+        summaries.sort(Comparator
+                .comparingDouble((ModelSummary s) -> s.solveRate).reversed()
+                .thenComparingDouble(s -> s.meanCost)
+                .thenComparingDouble(s -> s.bestCost)
+                .thenComparingDouble(s -> s.avgEvaluations));
+
+        System.out.println("\n=== PERINGKAT KOMBINASI MODEL (PRIORITAS: SOLVE RATE TERTINGGI, LALU MEAN COST TERENDAH) ===");
+        System.out.printf("%-4s %-47s %-16s %11s %11s %11s %10s %11s%n",
+                "Rank", "Model Code", "Solve Rate", "Best Cost", "Mean Cost", "Std Dev", "Avg Evals", "Avg Time");
+        System.out.println("--------------------------------------------------------------------------------------------------------------------------------");
+        for (int i = 0; i < summaries.size(); i++) {
+            ModelSummary s = summaries.get(i);
+            String ratioStr = "(" + s.solvedCount + "/" + s.totalRuns + ")";
+            String solveInfo = String.format(Locale.US, "%5.1f%% %-9s", s.solveRate, ratioStr);
+            String timeInfo = String.format(Locale.US, "%.1f ms", s.avgElapsedMs);
+
+            System.out.printf(Locale.US, "%-4d %-47s %-16s %11.5f %11.5f %11.5f %10.0f %11s%n",
+                    (i + 1),
+                    s.model.modelCode,
+                    solveInfo,
+                    s.bestCost,
+                    s.meanCost,
+                    s.stdDevCost,
+                    s.avgEvaluations,
+                    timeInfo);
+        }
+
+        // Cetak perbandingan agregat per kategori operator (Kromosom, Seleksi, Crossover, Mutasi)
+        printOperatorBreakdown(results);
+    }
+
+    /**
+     * Mencetak ringkasan performa rata-rata berdasarkan masing-masing faktor operator GA
+     * untuk mempermudah analisis perbandingan antar-komponen.
+     */
+    private static void printOperatorBreakdown(List<RunResult> results) {
+        System.out.println("\n=== EVALUASI RATA-RATA PER KOMPONEN OPERATOR ===");
+        System.out.printf("%-22s %-15s %11s %12s %12s %11s %11s%n",
+                "Kategori", "Komponen", "Solve Rate", "Best Cost", "Mean Cost", "Avg Evals", "Avg Time");
+        System.out.println("----------------------------------------------------------------------------------------------------");
+
+        printCategoryRows("Representasi Kromosom", results,
+                r -> r.model.chromosomeType == Individual.ChromosomeType.CELL_STATE ? "CellState" : "Anchor");
+        printCategoryRows("Parent Selection", results, r -> r.model.selectionName);
+        printCategoryRows("Crossover", results, r -> r.model.crossoverName);
+        printCategoryRows("Mutation", results, r -> r.model.mutationName);
+    }
+
+    /**
+     * Helper untuk mengelompokkan dan mencetak baris statistik per nilai komponen dalam satu kategori.
+     */
+    private static void printCategoryRows(String categoryName,
+                                          List<RunResult> results,
+                                          Function<RunResult, String> classifier) {
+        Map<String, List<RunResult>> byComponent = new LinkedHashMap<>();
+        for (RunResult r : results) {
+            String key = classifier.apply(r);
+            byComponent.computeIfAbsent(key, k -> new ArrayList<>()).add(r);
+        }
+
+        boolean firstRow = true;
+        for (Map.Entry<String, List<RunResult>> entry : byComponent.entrySet()) {
+            List<RunResult> list = entry.getValue();
+            long solvedCount = list.stream().filter(r -> r.solved).count();
+            double solveRate = list.isEmpty() ? 0.0 : (100.0 * solvedCount / list.size());
+            double bestCost = list.stream().mapToDouble(r -> r.bestCost).min().orElse(0.0);
+            double meanCost = list.stream().mapToDouble(r -> r.bestCost).average().orElse(0.0);
+            double avgEvals = list.stream().mapToDouble(r -> r.evaluationsUsed).average().orElse(0.0);
+            double avgTimeMs = list.stream().mapToDouble(r -> r.elapsedMs).average().orElse(0.0);
+
+            String solveStr = String.format(Locale.US, "%.1f%%", solveRate);
+            String timeStr = String.format(Locale.US, "%.1f ms", avgTimeMs);
+
+            System.out.printf(Locale.US, "%-22s %-15s %11s %12.5f %12.5f %11.0f %11s%n",
+                    firstRow ? categoryName : "",
+                    entry.getKey(),
+                    solveStr,
+                    bestCost,
+                    meanCost,
+                    avgEvals,
+                    timeStr);
+            firstRow = false;
+        }
+        System.out.println("----------------------------------------------------------------------------------------------------");
     }
 
     /**
